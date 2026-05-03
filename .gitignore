@@ -1,0 +1,33 @@
+# Model weights / checkpoints
+*.pth
+*.ckpt
+*.safetensors
+*.bin
+trained_models/
+RSAM-Seg-main/save/
+
+# Data
+data/
+*.tif
+*.tiff
+*.geojson
+*.gpkg
+*.shp
+*.shx
+*.dbf
+*.prj
+
+# Archives
+*.zip
+*.tar
+*.tar.gz
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+

@@ -1,0 +1,531 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+% The preceding line is only needed to identify funding in the first footnote. If that is unneeded, please comment it out.
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{url}
+\usepackage{xcolor}
+\def\BibTeX{{\rm B\kern-.05em{\sc i\kern-.025em b}\kern-.08em
+    T\kern-.1667em\lower.7ex\hbox{E}\kern-.125emX}}
+\begin{document}
+
+\title{CS 451 Final Project Report}
+
+\author{\IEEEauthorblockN{Evan Poirier}
+\IEEEauthorblockA{\textit{Dept. of Computer Science} \\
+\textit{University of Alabama}\\
+Tuscaloosa, United States \\
+1evanpoirier4@gmail.com}
+}
+
+\maketitle
+
+\begin{abstract}
+Building datasets in the United States are sparse in some regions, and often have inconsistencies when evaluated over time. Machine learning based labeling of structures is well-documented in the literature to varying levels of effectiveness. This project utilizes the RSAM-Seg architecture from a 2025 paper to identify structures from aerial imagery in the state of Montana. While the core infrastructure remains largely unchanged, some key engineered features have been added, and the training set has been changed for greater specificity to the area of study. The data source for training and inference is derived from the National Agricultural Imagery Program. For training, the NAIP aerial images are compared to Meta's dataset of nationwide building footprints. While this footprint dataset is valuable, there does not exist a dataset of footprints from year-to-year, which is the gap that this project seeks to begin to bridge. This process of plotting buildings is relevant to a broader project to map areas of wildfire risk in the state.
+\end{abstract}
+
+
+\section{Introduction}
+Over the past year, I have been working on a project under Dr. Dapeng Li in the University of Alabama Department of Geography to map the wildland-urban interface (WUI) in the state of Montana. WUI occurs when natural vegetation intersects human development, and is common in rural areas, including most of Montana. The mapping of WUI is important because it is closely correlated with human wildfire risk. Wildfires are more common in WUI areas and they can cause greater damage (as compared to fires in pure wilderness).
+
+Our research seeks to map WUI areas in Montana on a yearly basis over a decade in order to examine how they are changing, and begin asking questions as to why. In order to map WUI, the prevalent algorithm takes two maps as input: land usage and building locations. A good land usage map is freely provided by the federal government on a year-over-year basis, but there is not a time-series dataset of buildings in the state of Montana. The datasets that do exist have errant fluctuations from year to year, due to the fact that they are cobbled together from a variety of reporters. In order to solve this problem, one approach is leveraging a deep learning model to predict where buildings are located in aerial imagery.
+
+\section{Related Work}
+Three lines of prior work directly inform this project: the recent
+effort to specialize general-purpose vision foundation models for
+remote sensing, prior work on extracting building footprints from
+publicly available aerial imagery in rural areas, and recent work
+on improving the quality of building masks at the boundaries.
+Each is discussed briefly below.
+
+\subsection{Specializing foundation models for remote sensing: RSAM-Seg}
+The Segment Anything Model (SAM), introduced by Kirillov et al.
+\cite{sam}, is a general-purpose segmentation model trained on more
+than a billion masks. SAM is good at producing segmentation masks
+for arbitrary objects in everyday photographs, but it struggles
+when applied directly to overhead aerial imagery for two reasons.
+The visual statistics of overhead photography differ from those of
+the natural images SAM was trained on, and the model is designed to
+take human-supplied prompts (clicks or bounding boxes) that are
+impractical to provide at scale across thousands of aerial chips.
+RSAM-Seg, introduced by Zhang et al.\ \cite{rsam} in 2025, takes
+the promising-but-incomplete SAM model and specializes it for
+remote sensing without retraining it from scratch. The core idea is
+to leave almost all of SAM's pretrained weights frozen and add two
+small lightweight modules that adapt the model's internal
+representations to overhead imagery and that automatically generate
+the prompts SAM expects. The first module rescales the network's
+intermediate representations so that they fit overhead imagery
+better; the second extracts edge-and-texture cues directly from the
+input image and converts them into prompts that drive segmentation,
+removing the need for a human to supply them. The combination
+achieves strong results on standard remote-sensing benchmarks,
+including an F1 score of 0.834 on building segmentation, and
+notably remains effective when very little training data is
+available, with an F1 of around 0.66 reported when only one percent
+of the training data is used. RSAM-Seg is the architectural
+starting point for this project, the changes made involve newly engineered features and a different input dataset.
+
+\subsection{Building footprints from public aerial imagery in rural areas}
+Most published work on building extraction targets dense urban
+scenes captured by high-resolution commercial satellites, which
+leaves the rural and wildland-urban interface setting comparatively
+under-served. The most comparable prior work is that of
+Huang and Jin \cite{huang2022wui}, who tackled the same broad
+problem this project does, turning publicly available NAIP aerial
+imagery into building footprints in rural and WUI areas, using
+three counties in California as their study area. Their motivation
+closely matches the broader Montana effort: existing WUI maps in
+the United States are aggregated at the census-block level, which
+is too coarse to support adaptive wildfire planning, so a
+finer-grained building inventory is needed in order to update those
+maps at any meaningful resolution. Their approach pairs a compact
+convolutional segmentation network with a generative-adversarial
+refinement step that sharpens the predicted masks, and they report
+F1 scores between 0.62 and 0.75 across interface, intermix, and
+rural WUI regimes. Those numbers serve as a useful reference for what to aim to achieve on NAIP one-meter imagery. This
+project differs in choice of model, in geography, and in experimental focus (which input channels help,
+rather than which downstream WUI product to publish).
+
+\subsection{Improving boundary quality: BE-SegModel}
+Wang et al.\ \cite{besegmodel} address a different concern.
+Assuming the data and the backbone are already settled, how can
+the predicted building masks be made more accurate at their
+boundaries? Their argument is that most segmentation models lose
+detail at building edges due to repeated downsampling and coarse
+upsampling inside the network, so they propose a model that
+simultaneously predicts the full building mask and a separate
+building-boundary map and then fuses the two before producing the
+final output. Evaluated against seven mainstream baselines on three
+large building benchmarks, their model improves over its closest
+baseline by at least 6.9 percent. Their work is included here
+because the boundary-precision focus is exactly the lever that
+would most likely help the failure mode observed in the wider-input
+variants below: those variants over-predict the building class and
+pair high recall with low precision in a way consistent with an
+over-broad foreground that a boundary-aware step would help
+tighten.
+
+\section{Data Description}
+\subsection{Source and collection methodology}
+All training and validation data was obtained from the Microsoft
+Planetary Computer \cite{mpc}, which is a single open access point
+that exposes both the imagery and the ground-truth labels behind a
+programmatic interface. The imagery itself comes from the National
+Agriculture Imagery Program (NAIP), which
+captures aerial photography of the contiguous United States at 1-meter resolution, with a
+near-infrared band in addition to the standard red, green, and
+blue. The ground-truth labels come from the open nationwide
+building footprint dataset that the Planetary Computer also hosts;
+the relevant footprints were filtered to each NAIP scene's coverage
+and converted into a binary label indicating whether each
+pixel falls inside a building polygon.
+
+To keep the project focused on the rural and exurban scenes that
+the WUI mapping effort cares about, twelve study areas were chosen
+by hand across Montana (Table~\ref{tab:aois}). Each is roughly the
+size of a small town and its surroundings, and the filtering
+described later excludes both the dense urban core of any given
+town and any almost-empty rural patches.
+
+\begin{table}[htbp]
+\caption{Areas of Interest}
+\label{tab:aois}
+\begin{center}
+\begin{tabular}{|l|l|l|}
+\hline
+\textbf{Slug} & \textbf{Town} & \textbf{Approx.\ center} \\
+\hline
+bozeman      & Bozeman      & 45.67\,N, 111.04\,W \\
+belgrade     & Belgrade     & 45.78\,N, 111.18\,W \\
+livingston   & Livingston   & 45.67\,N, 110.56\,W \\
+helena       & Helena       & 46.59\,N, 112.04\,W \\
+butte        & Butte        & 46.00\,N, 112.53\,W \\
+missoula     & Missoula     & 46.87\,N, 113.99\,W \\
+great\_falls & Great Falls  & 47.50\,N, 111.30\,W \\
+billings\_dt & Billings (E) & 45.78\,N, 108.50\,W \\
+billings\_w  & Billings (W) & 45.78\,N, 108.60\,W \\
+kalispell    & Kalispell    & 48.20\,N, 114.31\,W \\
+whitefish    & Whitefish    & 48.41\,N, 114.34\,W \\
+hamilton     & Hamilton     & 46.25\,N, 114.16\,W \\
+\hline
+\end{tabular}
+\end{center}
+\end{table}
+
+\subsection{Size and feature summary}
+After deduplication across study areas, the combined building
+footprint collection contained roughly 139{,}000 polygons. The
+distribution of footprint area, shown in
+Fig.~\ref{fig:footprint-area}, is right-skewed on a log scale with
+a median of about 150 square meters, which corresponds roughly to
+a single-family home. The long tail extending toward larger
+footprints captures commercial structures, agricultural sheds, and
+warehouses. The skew matters for the segmentation task because it
+means the foreground in any given chip is dominated by small
+residential structures rather than by a few dominant buildings,
+which puts more weight on the model's ability to delineate small
+objects accurately.
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/dataset-info.png}}
+\caption{Summary statistics for the candidate chip pool.}
+\label{fig:footprint-area}
+\end{figure}
+
+\subsection{Chipping pipeline}\label{sec:chipping}
+Each NAIP scene was tiled into non-overlapping square chips that
+are roughly one kilometer on a side at the native one-meter
+resolution. For each chip, four files were emitted: an RGB image,
+a near-infrared image, a stack of three engineered features
+described in the next section, and a binary building mask
+rasterized from the footprint polygons that fall inside the chip.
+Chips were filtered on three criteria: a minimum building fraction
+(to drop chips with essentially no buildings to learn from), a
+maximum building fraction (to drop dense urban cores and keep the
+distribution biased toward rural and exurban scenes), and a maximum
+nodata fraction (to drop chips that fall on the edge of a NAIP
+scene and contain a large black border).
+
+\subsection{Key EDA findings}
+The chipping pipeline produced just over 1{,}100 candidate chips
+across the eleven NAIP scenes that survived the filters. Per-chip
+building coverage, shown in Fig.~\ref{fig:cov}, is sharply
+right-skewed, with most chips containing fewer than two percent
+buildings by area. The small mean coverage confirms that the
+dataset is genuinely rural in character rather than dominated by
+suburban infill. The per-channel intensity distributions, shown
+in Fig.~\ref{fig:rgbhist}, are consistent with what would be expected from late-
+summer and early-fall Montana, dominated by vegetation and shaded surfaces.
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/coverage-per-chip.png}}
+\caption{Distribution of building-pixel fraction across the
+1{,}175 candidate chips. Vertical lines mark the inclusion
+thresholds used at training time.}
+\label{fig:cov}
+\end{figure}
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/per-channel-breakdown.png}}
+\caption{Per-channel intensity distribution computed over a
+uniform sample of sixty chips drawn from the candidate pool.}
+\label{fig:rgbhist}
+\end{figure}
+
+To visually audit whether the building-fraction filter actually produces a
+meaningful training distribution, one chip from each quartile of
+the building-coverage distribution was inspected and is shown in
+Fig.~\ref{fig:quartiles}. The lowest quartile shows scattered
+cabins under tree canopy, while the highest quartile shows a
+small-town residential grid. Visible misalignment between footprint
+polygons and roof outlines is observable in every quartile,
+which serves as a useful reminder that the footprint dataset is an
+imperfect oracle and that some apparent model errors may in fact be
+ground-truth errors. While there was not sufficient time during the project at hand, this will be an important issue to tackle going forward.
+
+\begin{figure}[htbp]
+\centerline{
+\includegraphics[width=0.24\columnwidth]{figures/low-dens-example.png}
+\includegraphics[width=0.24\columnwidth]{figures/medium-dens-example.png}
+\includegraphics[width=0.24\columnwidth]{figures/med-high-dens-example.png}
+\includegraphics[width=0.24\columnwidth]{figures/high-dens-example.png}
+}
+\caption{Representative chips drawn from each building-coverage
+quartile of the candidate pool. Footprints are overlaid in red.}
+\label{fig:quartiles}
+\end{figure}
+
+For the training runs, the chip count was capped at one hundred per
+scene to fit a reasonable training budget, and a deterministic
+eighty-twenty split yielded approximately 148 training chips and 37
+validation chips. The number of chips contributed by each scene
+ranged from about thirty to one hundred and sixty, depending on how
+much of each scene survived the building-fraction filter; three
+representative scene overlays are shown in
+Fig.~\ref{fig:chiplayout}.
+
+\begin{figure}[htbp]
+\centerline{
+\includegraphics[width=0.32\columnwidth]{figures/chips1.png}
+\includegraphics[width=0.32\columnwidth]{figures/chips2.png}
+\includegraphics[width=0.32\columnwidth]{figures/chips3.png}
+}
+\caption{Surviving chip locations overlaid on three NAIP scenes,
+ranging from a town edge on the left through a suburban grid in
+the middle to a narrow rural valley floor on the right.}
+\label{fig:chiplayout}
+\end{figure}
+
+\section{Methodology}\label{sec:method}
+\subsection{Data cleaning and preprocessing}
+The aerial imagery is downloaded once per study area in its native
+geographic projection. The footprint polygons are reprojected into
+the same coordinate system as each scene before being rasterized,
+which avoids any subtle misalignment between vector and raster
+coordinates that would otherwise show up as systematically offset
+labels. Pixel intensities are kept at their native eight-bit ranges
+throughout the chipping process; the actual normalization expected
+by the model is applied later, at the model input itself. Chips
+that fall foul of any of the three filters described in
+\S\ref{sec:chipping} are dropped before the train and validation
+split is performed, so neither split contains chips that are
+essentially empty, fall on a dense urban core, or are clipped by
+the edge of a scene.
+
+\subsection{Feature engineering}\label{sec:features}
+The six-channel variant adds three hand-engineered feature maps
+that target the specific land covers most likely to be confused
+with buildings in Montana scenes: vegetation, shadow, and bare
+soil. The first feature is the Normalized Difference Vegetation
+Index (NDVI), which is the standard remote-sensing index for
+separating green vegetation from man-made surfaces; it is derived
+from the red and near-infrared channels and provides a clean signal
+that is positive on vegetation and negative on rooftops. The second
+is a shadow proxy that highlights regions that are dark in both the
+visible and the near-infrared bands, since true shadow appears dark
+in both ranges while dark vegetation only appears dark in the
+visible. Building shadows are useful localization cues at the edges
+of roofs, especially in the mid-afternoon NAIP imagery when shadows
+are pronounced. The third feature is an edge map that highlights
+regions of high spatial gradient in image brightness, which serves
+as a structural prior for building roofs because roofs tend to be
+rectilinear and produce stronger and more structured edges than
+vegetation. The three feature maps are stacked into a single image
+so that they pass through the same data-loading code as the other
+inputs.
+
+\subsection{Feature selection}
+No explicit feature selection step was performed in the
+conventional sense. Instead, the comparison between the three-,
+four-, and six-channel variants is itself the feature selection
+experiment. Each variant defines a different feature set, and the
+held-out evaluation is what reveals which set the model is actually
+able to exploit at the available dataset size.
+
+\subsection{Models used and justification}
+All three model variants are built on the same RSAM-Seg backbone
+described in the related-work section. The only difference between
+them is the number and identity of the input channels, which are
+summarized in Table~\ref{tab:variants}.
+
+\begin{table}[htbp]
+\caption{Input variants compared}
+\label{tab:variants}
+\begin{center}
+\begin{tabular}{|l|c|l|}
+\hline
+\textbf{Variant} & \textbf{$C_{in}$} & \textbf{Channels} \\
+\hline
+3ch & 3 & R, G, B \\
+4ch & 4 & R, G, B, NIR \\
+6ch & 6 & R, G, B, NDVI, shadow, edge \\
+\hline
+\end{tabular}
+\end{center}
+\end{table}
+
+The decision to use RSAM-Seg is based on the promising returns from the original paper, which saw a higher F1 score than any other building segmentation paper found during the course of literature review. Additionally, the practical reality of computing and time constraints comes into play. With only around one hundred and
+fifty training chips, a model that inherits a strong pretrained
+backbone is far more likely to produce useful results than one that
+does not. RSAM-Seg in particular has been demonstrated to remain
+effective even in low-data regimes, which makes it a natural fit
+for this project. 
+
+\subsection{Hyperparameter tuning strategy}
+Each of the three variants takes around an hour to train end-to-end
+on a free-tier cloud GPU, and the total compute budget for the
+project only supported a small number of full training runs.
+Because of this, it was not possible to conduct exhaustive hyperparameter analysis.
+Instead, the published RSAM-Seg training settings were kept fixed
+across all three variants, and only the decision threshold applied
+to the model's probability output was tuned post-hoc, as described
+below. Twenty-five training epochs proved to be sufficient for the
+model to converge in every run, validation was performed every five
+epochs, and the best-performing checkpoint was retained as the
+final model for that variant.
+
+\subsection{Evaluation metrics and validation strategy}\label{sec:eval-strat}
+For validation, a thirty-seven-chip subset of the chip pool was
+held out using a deterministic eighty-twenty split applied prior
+to any training, and the same set was used for all three
+variants in order to keep the comparison fair across them. Five
+complementary metrics are reported: intersection-over-union, F1
+score, pixel accuracy, precision, and recall. Rather than computing
+each metric on each chip and then averaging across chips, the raw
+counts of correctly and incorrectly classified pixels were
+accumulated across all thirty-seven chips and the metrics were
+computed once at the end. This approach was chosen
+because averaging by chip overweights
+chips with very few foreground pixels, where a single missed
+building pixel can swing a chip's IoU by tens of percentage points
+and distort the overall mean.
+
+In addition to the metrics computed at the default decision
+threshold of 0.5, a threshold sweep over the full range was run
+for each variant and the threshold that produces the highest F1
+score is reported alongside the default. This enables discovery of the optimal threshold for inference, which ended up settling at 0.9.
+
+\section{Results}
+\subsection{Learning curves}
+Both the four-channel and six-channel runs converged within the
+training budget without showing signs of overfitting; the
+corresponding training curves are shown in Fig.~\ref{fig:tc4} and
+Fig.~\ref{fig:tc6}. In each case the training and validation IoU
+curves track closely throughout, which is reassuring given the
+small training set, and the loss drops sharply in the first few
+epochs before settling into slow improvement.
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/training-with-4channels.png}}
+\caption{Training curves for the 4-channel (RGB+NIR) configuration.
+Final-epoch validation IoU is 0.366 and validation F1 is 0.535.}
+\label{fig:tc4}
+\end{figure}
+
+\begin{figure}[htbp]
+\centerline{\includegraphics[width=\columnwidth]{figures/training-with-feat-eng.png}}
+\caption{Training curves for the 6-channel (RGB plus engineered
+features) configuration. Final-epoch validation IoU is 0.352 and
+validation F1 is 0.521.}
+\label{fig:tc6}
+\end{figure}
+
+\subsection{Held-out comparison}
+The metrics on the held-out validation set are reported in
+Table~\ref{tab:results} for all three variants, both at the default
+threshold of 0.5 and at the threshold that maximizes F1.
+
+\begin{table*}[htbp]
+\caption{Pooled metrics on the validation
+set. The best value in each column is shown in bold.}
+\label{tab:results}
+\begin{center}
+\begin{tabular}{|l|c|c|c|c|c|c|c|c|}
+\hline
+\textbf{Variant} &
+\textbf{IoU@0.5} & \textbf{F1@0.5} &
+\textbf{Prec@0.5} & \textbf{Rec@0.5} &
+\textbf{Acc@0.5} &
+\textbf{best $t$} & \textbf{F1@best} & \textbf{IoU@best} \\
+\hline
+3ch (RGB)              & \textbf{0.4828} & \textbf{0.6512} & \textbf{0.5708} & 0.7579 & \textbf{0.9786} & 0.60 & \textbf{0.6522} & \textbf{0.4839} \\
+4ch (RGB+NIR)          & 0.2672 & 0.4218 & 0.3138 & 0.6429 & 0.9536 & 0.85 & 0.4666 & 0.3043 \\
+6ch (RGB+NDVI+shd+edg) & 0.3422 & 0.5099 & 0.3618 & \textbf{0.8635} & 0.9563 & 0.85 & 0.5700 & 0.3986 \\
+\hline
+\end{tabular}
+\end{center}
+\end{table*}
+
+The three-channel RGB variant produced the strongest results on
+every metric. At the default threshold,
+the three-channel variant exceeds the six-channel variant by 0.14
+IoU and the four-channel variant by 0.22 IoU. The advantage shrinks
+somewhat after threshold tuning but does not disappear. The
+three-channel variant also has the flattest precision-recall
+trade-off, with its best F1 occurring only slightly above the
+default threshold, while the four- and six-channel variants both
+peak at much higher thresholds. This suggests that the 
+probability outputs are systematically over-confident in the
+building class for the four/six channel variants.
+
+\subsection{Failure cases and interesting patterns}
+The high-recall, low-precision profile of the wider-channel
+variants reflects systematic over-prediction of the building class.
+A visual audit of the chips with the largest precision drops
+revealed two recurring failure modes. The first is bare-earth false
+positives, where bright unpaved patches such as gravel pads and
+dirt parking areas are flagged as buildings; this is most
+pronounced in the four-channel variant, where the near-infrared
+channel does not help separate bare ground from rooftops because
+both are similarly dark in the near-infrared. The second is
+tree-canopy false negatives, where buildings mostly hidden under
+dense canopy are missed by all three variants. The vegetation
+index does not help in this regime because the issue is not
+vegetation confusion but visibility, the visible roof itself is
+occluded, so the model has nothing to bind to in the first place.
+
+A subtler pattern shows up in the threshold-sweep results. The
+three-channel variant's best threshold is only slightly above the
+default, suggesting that its probability calibration is
+approximately correct. The four- and six-channel variants both
+peak at a much higher threshold, suggesting that they have
+implicitly learned to treat almost everything as somewhat
+building-like and require an unusually high decision threshold to
+recover any reasonable level of precision. The implications of
+this calibration mismatch are discussed in the next section.
+
+\section{Discussion}
+\subsection{Why did the extra channels hurt?}
+Going into the experiment, the expectation was that the
+near-infrared channel and the engineered features would help by
+giving the model more direct signal about which surfaces are
+buildings and which are not, particularly because the underlying
+backbone was originally trained on natural everyday photographs
+rather than on overhead imagery. The observed result was the
+opposite.
+
+The first potential reason is that the value of starting from
+a strong pretrained model is greater than expected at this dataset
+size. Pretrained models like SAM acquire internal
+representations through training on enormous quantities of data, so widening the input
+layer to accept four or six channels instead of three forces the
+very first stage of the network to be relearned from scratch, which might
+discard some of that pretrained value. With fewer
+than 150 training chips available, the relearned input layer could
+become more of a noise source than a useful component.
+
+Additionally, the engineered features might be redundant with what the model can already extract on its own. NDVI,
+the shadow proxy, and the edge map are all functions of the underlying imagery, and the model may have already learned them for itself internally. If that
+is the case, then stacking the engineered features as additional
+input channels may not add as much information as hypothesized, and just complicate the training instead.
+
+\subsection{What worked, what did not}
+On the positive side, the RSAM-Seg approach applied directly to
+rural Montana imagery did produce a usable model. The three-channel
+variant achieved an IoU of 0.48 and an F1 of 0.65, which is a
+reasonable starting point to build upon. After taking time to better curate the training data, and potentially acquiring a source of better compute, this model could achieve performance in-line with the original paper, as expected.
+
+Unfortunately, adding the multi-spectral and engineered input channels did not improve performance, meaning there is no marked improvement over the original paper. The failure mode was over-prediction with high recall and
+low precision, observed both the four-channel and six-channel variants.
+Whether this finding generalizes to larger, better curated training sets is yet to be determined, as will be discussed in the conclusion.
+
+\subsection{Limitations}
+As previously mentioned, it is worth noting that this project suffered from limited time for dataset curation, and limited compute for testing (free-tier Google Colab). As a result, it is difficult to say whether a dataset with more accurate labels would change the effectiveness of the different input modalities.
+
+\section{Conclusion and Future Work}
+\subsection{Key findings}
+The RSAM-Seg fine-tuning approach was adapted to the
+task of building footprint segmentation in rural Montana, using
+NAIP aerial imagery paired with the nationwide
+footprint dataset as ground truth. Three input configurations were
+trained and evaluated head-to-head, and the standard three-channel
+RGB input outperformed both the four-channel (RGB + NIR) and
+six-channel (RGB + engineered features) variants by a significant margin.
+It is more likely than not that the value of the pretrained backbone matters more than the small tweaks to feature engineering at a dataset of this size, with the accuracy issues mentioned previously. Since widening the input layer discards some of the pretrained value, this trade-off does not seem to be worthwhile.
+
+\subsection{Potential improvements}
+As previously discussed, discarding part of the input layer is likely very detrimental to model performance. By redesigning the way that the extra channels enter the model, it may be possible to keep the pretrained input layer intact while still adding the supplementary inputs.
+
+Additionally, taking the time to curate the dataset properly would likely yield immediate gains. In the same vein, using a larger train/test/validation set might improve the model's ability to generalize, which could be further supplanted with data augmentation. 
+
+Finally, it is worth experimenting with different loss functions to see if there is a better way to approach penalizing misses, especially when it comes to correcting the failure mode of the four-channel and six-channel variants.
+
+\section{Contributions and Reflection}
+I, Evan Poirier, worked on this project by myself, so I was responsible for all stages of the process. In reflection, I am glad that I undertook this particular problem for the assigment, despite the challenges that I encountered. I was interested to see whether I would be able to adapt the RSAM-Seg paper into a usable result for the ongoing WUI mapping project, and while the model that I was able to train within this timespan is not up to par, I believe it to be a good start. With more time to fix the issues with the dataset and experiment with different approaches, I believe that this project could end up being useful. The most challenging part of this project was getting up to speed with the technical components of each model, as I was not entirely familiar with some of the architecture and training methods used in each paper. If I had to do it again, the main change that I would make would simply be to begin the project earlier.
+
+\section*{Acknowledgment}
+This project uses NAIP imagery from the USDA, accessed through the
+Microsoft Planetary Computer, alongside the Microsoft
+building footprint dataset hosted on the same platform. The base
+model is SAM, and the adapter design is derived from the RSAM-Seg paper.
+
+Dr. Dapeng Li inspired the direction for this project, which is just the beginning of an ongoing effort to achieve accurate results for the sake of mapping buildings in the state of Montana.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

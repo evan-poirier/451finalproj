@@ -1,0 +1,37 @@
+# Core deep learning
+torch>=2.0
+torchvision>=0.15
+
+# Numerical / data
+numpy>=1.24
+pandas>=2.0
+scipy>=1.10
+scikit-learn>=1.3
+
+# Image / mask processing
+Pillow>=10.0
+opencv-python>=4.8
+
+# Geospatial: NAIP rasters, footprint vectors, chip extraction
+rasterio>=1.3
+geopandas>=0.14
+mercantile>=1.2
+
+# Microsoft Planetary Computer access (NAIP + ms-buildings)
+pystac-client>=0.7
+planetary-computer>=1.0
+adlfs>=2023.10
+
+# Config / training utilities
+PyYAML>=6.0
+tqdm>=4.65
+tensorboardX>=2.6
+
+# Streamlit demo frontend
+streamlit>=1.30
+folium>=0.15
+streamlit-folium>=0.20
+
+# Plotting + notebooks (EDA, eval_compare.ipynb)
+matplotlib>=3.7
+jupyter>=1.0
